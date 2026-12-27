@@ -4,40 +4,60 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <title>Auto AI US Stock Bot V3.2 Anti-Fragile — Dashboard</title>
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="AI หุ้นสหรัฐฯ" />
+  <meta name="theme-color" content="#0b0e14" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=2" />
+  <link rel="icon" type="image/png" sizes="180x180" href="./apple-touch-icon.png?v=2" />
+  <title>Auto AI US Stock Bot V3.3 — Dashboard</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <style>
     :root {
       --bg: #0b0e14; --card: rgba(24, 29, 41, 0.88); --border: rgba(255, 255, 255, 0.09);
       --text: #f3f6fb; --muted: #94a3b8; --blue: #38bdf8; --green: #34d399; --red: #fb7185; --amber: #fbbf24;
     }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
-      margin: 0; padding: 20px 16px 48px; min-height: 100vh; color: var(--text);
+      margin: 0; padding: calc(env(safe-area-inset-top) + 18px) 16px 48px; min-height: 100vh; color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
       background: radial-gradient(circle at top right, #162238, var(--bg) 55%);
     }
     .container { max-width: 1100px; margin: 0 auto; }
     .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
-    h1 { margin: 0; font-size: 1.35rem; }
+    h1 { margin: 0; font-size: 1.32rem; }
     .subtitle { margin-top: 4px; font-size: 0.84rem; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     .pill { padding: 4px 10px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; border: 1px solid var(--border); background: rgba(56,189,248,.14); color: var(--blue); }
     .pill.demo { background: rgba(251,191,36,.14); color: var(--amber); }
     .pill.live { background: rgba(52,211,153,.14); color: var(--green); }
     .pill.risk { background: rgba(251,113,133,.14); color: var(--red); }
     .actions { display: flex; gap: 8px; flex-wrap: wrap; }
-    button { background: rgba(255,255,255,.08); color: var(--text); border: 1px solid var(--border); padding: 9px 14px; border-radius: 12px; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+    button {
+      background: rgba(255,255,255,.08); color: var(--text); border: 1px solid var(--border);
+      padding: 10px 14px; border-radius: 12px; font-size: 0.86rem; font-weight: 600; cursor: pointer;
+    }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
     button.primary { background: #0284c7; border-color: #38bdf8; }
+    button.success { background: #059669; border-color: #34d399; }
     .grid-kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 16px; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 18px; padding: 16px 18px; backdrop-filter: blur(12px); }
     .kpi-label { font-size: 0.78rem; color: var(--muted); margin-bottom: 6px; }
     .kpi-val { font-size: 1.5rem; font-weight: 700; }
     .kpi-sub { font-size: 0.8rem; color: var(--muted); margin-top: 6px; }
-    .pos { color: var(--green); } .neg { color: var(--red); }
+    .pos { color: var(--green); } .neg { color: var(--red); } .warn { color: var(--amber); }
     .stack { display: grid; gap: 14px; margin-bottom: 16px; }
-    h2 { margin: 0 0 12px; font-size: 1rem; display: flex; justify-content: space-between; }
+    h2 { margin: 0 0 12px; font-size: 1rem; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
     .chart-box { position: relative; height: 260px; }
     .chart-box.small { height: 180px; }
+    .cap-grid { display: grid; grid-template-columns: 1fr 110px auto; gap: 10px; align-items: end; }
+    @media (max-width: 560px) { .cap-grid { grid-template-columns: 1fr 1fr; } .cap-grid .cap-btn { grid-column: 1 / -1; width: 100%; } }
+    .field { margin-bottom: 12px; }
+    .field.compact { margin-bottom: 0; }
+    .field label { display: block; font-size: 0.78rem; color: var(--muted); margin-bottom: 5px; }
+    .field input {
+      width: 100%; padding: 10px 12px; border-radius: 11px; border: 1px solid var(--border);
+      background: rgba(255,255,255,.06); color: var(--text); font-size: 16px;
+    }
+    .cap-meta { margin-top: 10px; font-size: 0.82rem; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
     .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
     th, td { padding: 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
@@ -47,25 +67,17 @@
     .badge.tp { background: rgba(52,211,153,.16); color: var(--green); }
     .badge.sl { background: rgba(251,113,133,.16); color: var(--red); }
     .badge.ts { background: rgba(251,191,36,.16); color: var(--amber); }
-    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.68); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.72); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
     .modal-bg.open { display: flex; }
-    .modal { width: 100%; max-width: 460px; background: #131824; border: 1px solid var(--border); border-radius: 20px; padding: 20px; }
-    .field { margin-bottom: 12px; }
-    .field label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 5px; }
-    .field input { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--border); background: rgba(255,255,255,.06); color: var(--text); }
+    .modal { width: 100%; max-width: 460px; background: #131824; border: 1px solid var(--border); border-radius: 20px; padding: 20px; max-height: 90vh; overflow-y: auto; }
     .empty { text-align: center; color: var(--muted); padding: 22px 0; }
   </style>
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <meta name="apple-mobile-web-app-title" content="AI หุ้นสหรัฐฯ" />
-  <meta name="theme-color" content="#0b0e14" />
-  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=2" />
-  <link rel="icon" type="image/png" sizes="180x180" href="./apple-touch-icon.png?v=2" />
 </head>
 <body>
   <div class="container">
     <div class="topbar">
       <div>
-        <h1>Auto AI US Stock Bot V3.2 Anti-Fragile</h1>
+        <h1>Auto AI US Stock Bot V3.3</h1>
         <div class="subtitle">
           <span id="sourceBadge" class="pill">กำลังโหลด...</span>
           <span id="regimeBadge" class="pill">SPY: -</span>
@@ -74,7 +86,29 @@
       </div>
       <div class="actions">
         <button id="btnRefresh">รีเฟรช</button>
-        <button id="btnSettings" class="primary">ตั้งค่า GitHub / อัปโหลด CSV</button>
+        <button id="btnSettings" class="primary">ตั้งค่า GitHub Token</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 16px;">
+      <h2>
+        <span>ตั้งค่ายอดทุน &amp; จำนวนไม้ (โพยแอปไทย)</span>
+        <span id="tokenStateBadge" class="pill demo">ยังไม่ใส่ Token</span>
+      </h2>
+      <div class="cap-grid">
+        <div class="field compact">
+          <label for="inCapital">ยอดทุนทั้งหมด (บาท) — MY_CAPITAL_THB</label>
+          <input id="inCapital" type="number" inputmode="numeric" min="500" step="500" value="5000" placeholder="เช่น 10000" />
+        </div>
+        <div class="field compact">
+          <label for="inSlots">จำนวนไม้ — MY_MAX_SLOTS</label>
+          <input id="inSlots" type="number" inputmode="numeric" min="1" max="10" step="1" value="2" />
+        </div>
+        <button id="btnSaveCapital" class="success cap-btn">บันทึกขึ้น GitHub</button>
+      </div>
+      <div class="cap-meta">
+        <span id="perSlotPreview">งบซื้อต่อไม้ (โหมดปกติ): ฿2,500 / ไม้</span>
+        <span id="capStatus">ใส่ GitHub Token ครั้งเดียวเพื่อแก้ทุนจากหน้านี้ได้ทันที</span>
       </div>
     </div>
 
@@ -103,17 +137,20 @@
 
   <div id="modal" class="modal-bg">
     <div class="modal">
-      <h2 style="margin-bottom:14px;">เชื่อมต่อ GitHub หรือเลือกไฟล์ CSV</h2>
-      <div class="field"><label>GitHub Username</label><input id="ghOwner" placeholder="เช่น sirapop-nick" /></div>
-      <div class="field"><label>ชื่อ Repository</label><input id="ghRepo" placeholder="เช่น us-stock-ai-bot" /></div>
+      <h2 style="margin-bottom:14px;">ตั้งค่า GitHub Token (ใส่ครั้งเดียวจำถาวร)</h2>
+      <div class="field"><label>GitHub Username</label><input id="ghOwner" placeholder="Nicksira" /></div>
+      <div class="field"><label>ชื่อ Repository</label><input id="ghRepo" placeholder="us-stock-ai-bot" /></div>
       <div class="field"><label>Branch</label><input id="ghBranch" value="main" /></div>
-      <div class="field"><label>GitHub Token (ใช้เฉพาะ Private Repo — สิทธิ์ Contents: Read-only)</label><input id="ghToken" type="password" placeholder="ghp_... หรือ github_pat_..." /></div>
-      <div class="actions" style="margin-bottom:14px;">
-        <button id="btnSaveGh" class="primary">บันทึกและโหลดจาก GitHub</button>
-        <button id="btnDemo">โหมดข้อมูลจำลอง</button>
+      <div class="field">
+        <label>GitHub Fine-grained Token (สิทธิ์ Variables: Read and write)</label>
+        <input id="ghToken" type="password" placeholder="github_pat_..." />
       </div>
-      <div class="field"><label>อัปโหลด portfolio_history.csv จากเครื่อง</label><input id="filePort" type="file" accept=".csv" /></div>
-      <div class="field"><label>อัปโหลด closed_trades.csv จากเครื่อง</label><input id="fileTrades" type="file" accept=".csv" /></div>
+      <div class="actions" style="margin-bottom:16px;">
+        <button id="btnSaveGh" class="primary">บันทึก Token และซิงก์ค่า</button>
+        <button id="btnClearToken">ล้าง Token</button>
+      </div>
+      <div class="field"><label>อัปโหลด portfolio_history.csv จากเครื่อง (ไม่จำเป็น)</label><input id="filePort" type="file" accept=".csv" /></div>
+      <div class="field"><label>อัปโหลด closed_trades.csv จากเครื่อง (ไม่จำเป็น)</label><input id="fileTrades" type="file" accept=".csv" /></div>
       <div class="actions" style="justify-content:flex-end;"><button id="btnClose">ปิด</button></div>
     </div>
   </div>
@@ -124,6 +161,147 @@
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
     const fmtUSD = (v) => (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const fmtSign = (v) => (v >= 0 ? "+$" : "-$") + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+    function getDefaultRepo() {
+      let owner = "Nicksira", repo = "us-stock-ai-bot";
+      if (location.hostname.endsWith(".github.io")) {
+        owner = location.hostname.replace(".github.io", "");
+        const seg = location.pathname.split("/").filter(Boolean)[0];
+        if (seg) repo = seg;
+      }
+      return { owner, repo, branch: "main", token: "" };
+    }
+
+    function getGhCfg() {
+      const def = getDefaultRepo();
+      try {
+        const saved = JSON.parse(localStorage.getItem("ai_bot_gh_cfg") || "{}");
+        return {
+          owner: (saved.owner || def.owner).trim(),
+          repo: (saved.repo || def.repo).trim(),
+          branch: (saved.branch || def.branch).trim(),
+          token: (saved.token || "").trim()
+        };
+      } catch (_) {
+        return def;
+      }
+    }
+
+    function ghHeaders(token) {
+      return {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Authorization": `Bearer ${token}`,
+        "Content-Type": "application/json"
+      };
+    }
+
+    function updatePerSlotPreview() {
+      const cap = parseFloat($("inCapital").value) || 0;
+      const slots = Math.max(1, parseInt($("inSlots").value, 10) || 1);
+      const perSlot = Math.round(cap / slots);
+      $("perSlotPreview").textContent = `งบซื้อต่อไม้ (โหมดปกติ): ฿${perSlot.toLocaleString("en-US")} / ไม้ (Caution 50%: ฿${Math.round(perSlot / 2).toLocaleString("en-US")})`;
+    }
+
+    async function fetchWithTimeout(url, options = {}, ms = 7000) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), ms);
+      try { return await fetch(url, { ...options, signal: ctrl.signal }); }
+      finally { clearTimeout(timer); }
+    }
+
+    async function fetchActionVar(cfg, name) {
+      const url = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/actions/variables/${encodeURIComponent(name)}`;
+      const res = await fetchWithTimeout(url, { headers: ghHeaders(cfg.token) });
+      if (!res.ok) throw new Error(res.status);
+      const data = await res.json();
+      return data.value;
+    }
+
+    async function upsertActionVar(cfg, name, value) {
+      const base = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/actions/variables`;
+      let res = await fetchWithTimeout(`${base}/${encodeURIComponent(name)}`, {
+        method: "PATCH",
+        headers: ghHeaders(cfg.token),
+        body: JSON.stringify({ name, value: String(value) })
+      });
+      if (res.status === 404) {
+        res = await fetchWithTimeout(base, {
+          method: "POST",
+          headers: ghHeaders(cfg.token),
+          body: JSON.stringify({ name, value: String(value) })
+        });
+      }
+      if (!res.ok) throw new Error(res.status);
+    }
+
+    async function loadCapitalVars() {
+      const cfg = getGhCfg();
+      if (!cfg.token) {
+        $("tokenStateBadge").textContent = "ยังไม่ใส่ Token";
+        $("tokenStateBadge").className = "pill demo";
+        $("capStatus").textContent = "กดปุ่ม 'ตั้งค่า GitHub Token' มุมขวาบน ใส่ครั้งเดียวจบ";
+        $("capStatus").className = "";
+        updatePerSlotPreview();
+        return;
+      }
+      $("tokenStateBadge").textContent = "เชื่อมต่อ GitHub แล้ว";
+      $("tokenStateBadge").className = "pill live";
+      $("capStatus").textContent = "กำลังดึงยอดทุนปัจจุบัน...";
+      try {
+        const [cap, slots] = await Promise.all([
+          fetchActionVar(cfg, "MY_CAPITAL_THB"),
+          fetchActionVar(cfg, "MY_MAX_SLOTS")
+        ]);
+        if (cap) $("inCapital").value = cap;
+        if (slots) $("inSlots").value = slots;
+        updatePerSlotPreview();
+        $("capStatus").textContent = "ซิงก์ยอดทุนล่าสุดจาก GitHub แล้ว";
+        $("capStatus").className = "pos";
+      } catch (err) {
+        $("tokenStateBadge").textContent = "Token มีปัญหา";
+        $("tokenStateBadge").className = "pill risk";
+        $("capStatus").textContent = `ดึงค่าไม่สำเร็จ (รหัส ${err.message}) — ตรวจสิทธิ์ Variables: Read and write`;
+        $("capStatus").className = "neg";
+      }
+    }
+
+    async function saveCapitalVars() {
+      const cfg = getGhCfg();
+      if (!cfg.token) {
+        openSettingsModal();
+        $("ghToken").focus();
+        return;
+      }
+      const cap = Math.round(parseFloat($("inCapital").value));
+      const slots = parseInt($("inSlots").value, 10);
+      if (!cap || cap < 500) return alert("กรุณากรอกยอดทุนตั้งแต่ 500 บาทขึ้นไป");
+      if (!slots || slots < 1 || slots > 10) return alert("จำนวนไม้ต้องอยู่ระหว่าง 1 ถึง 10 ไม้");
+
+      const btn = $("btnSaveCapital");
+      btn.disabled = true;
+      btn.textContent = "กำลังบันทึก...";
+      $("capStatus").textContent = "กำลังส่งค่าไปยัง GitHub Actions Variables...";
+      $("capStatus").className = "warn";
+      try {
+        await upsertActionVar(cfg, "MY_CAPITAL_THB", cap);
+        await upsertActionVar(cfg, "MY_MAX_SLOTS", slots);
+        updatePerSlotPreview();
+        $("tokenStateBadge").textContent = "เชื่อมต่อ GitHub แล้ว";
+        $("tokenStateBadge").className = "pill live";
+        $("capStatus").textContent = `บันทึกสำเร็จ! รอบถัดไปใช้ทุน ฿${cap.toLocaleString("en-US")} (${slots} ไม้)`;
+        $("capStatus").className = "pos";
+      } catch (err) {
+        const msg = (err.message === "401" || err.message === "403")
+          ? "Token ไม่มีสิทธิ์เขียน (ต้องเปิด Variables: Read and write)"
+          : `บันทึกไม่สำเร็จ (Error ${err.message})`;
+        $("capStatus").textContent = msg;
+        $("capStatus").className = "neg";
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "บันทึกขึ้น GitHub";
+      }
+    }
 
     function parseCSV(raw) {
       const text = (raw || "").replace(/^\uFEFF/, "").trim();
@@ -138,23 +316,13 @@
       });
     }
 
-    async function fetchWithTimeout(url, options = {}, ms = 5000) {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), ms);
-      try {
-        return await fetch(url, { ...options, signal: ctrl.signal });
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-
     async function fetchRelative(path) {
       const res = await fetchWithTimeout(`${path}?t=${Date.now()}`, { cache: "no-store" });
       if (!res.ok) throw new Error(res.status);
       return parseCSV(await res.text());
     }
 
-    async function fetchGitHub(cfg, path) {
+    async function fetchGitHubCSV(cfg, path) {
       const url = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${path}?ref=${encodeURIComponent(cfg.branch || "main")}`;
       const headers = { Accept: "application/vnd.github+json" };
       if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
@@ -168,19 +336,13 @@
 
     function getDemo() {
       let eq = 100000;
-      const pcts = [0.4, 0.8, -0.3, 1.1, -0.6, 0.9, 1.3, -0.9, -0.5, 0.7, 1.4, 0.6, -0.4, 1.2, 0.5, -0.8, 1.6, 0.9];
+      const pcts = [0.4, 0.8, -0.3, 1.1, -0.6, 0.9, 1.3, -0.9, -0.5, 0.7, 1.4, 0.6];
       const portfolio = pcts.map((p, i) => {
         const prev = eq; eq = prev * (1 + p / 100);
-        const d = new Date(Date.UTC(2026, 10, 2 + i)).toISOString().slice(0, 10);
-        return { date: d, equity: eq.toFixed(2), daily_pnl: (eq - prev).toFixed(2), daily_pnl_pct: p.toFixed(2), open_positions: (i % 3) + 1, market_regime: i === 8 ? "RISK_OFF" : "BULL", live_winrate_pct: "75.0" };
+        const d = new Date(Date.UTC(2026, 11, 15 + i)).toISOString().slice(0, 10);
+        return { date: d, equity: eq.toFixed(2), daily_pnl: (eq - prev).toFixed(2), daily_pnl_pct: p.toFixed(2), open_positions: (i % 3) + 1, market_regime: i === 8 ? "CAUTION" : "BULL", live_winrate_pct: "75.0" };
       });
-      const trades = [
-        { closed_at: "2026-11-10 22:15", symbol: "NVDA", qty: "80", entry_price: "138.50", exit_price: "149.20", pnl: "856.00", pnl_pct: "7.73", reason: "TAKE_PROFIT" },
-        { closed_at: "2026-11-13 21:55", symbol: "JPM", qty: "50", entry_price: "234.00", exit_price: "227.80", pnl: "-310.00", pnl_pct: "-2.65", reason: "STOP_LOSS_OR_TRAIL" },
-        { closed_at: "2026-11-18 22:05", symbol: "LLY", qty: "12", entry_price: "820.00", exit_price: "875.50", pnl: "666.00", pnl_pct: "6.77", reason: "TAKE_PROFIT" },
-        { closed_at: "2026-11-21 21:52", symbol: "COST", qty: "10", entry_price: "915.00", exit_price: "928.40", pnl: "134.00", pnl_pct: "1.46", reason: "TIME_STOP_OR_MANUAL" }
-      ];
-      return { portfolio, trades };
+      return { portfolio, trades: [] };
     }
 
     function render(portRaw, tradesRaw, label, isDemo) {
@@ -256,17 +418,7 @@
     }
 
     async function loadAuto() {
-      try {
-        const saved = localStorage.getItem("ai_bot_gh_cfg");
-        if (saved) {
-          const cfg = JSON.parse(saved);
-          if (cfg.owner && cfg.repo) {
-            const p = await fetchGitHub(cfg, "data/portfolio_history.csv");
-            let t = []; try { t = await fetchGitHub(cfg, "data/closed_trades.csv"); } catch (_) {}
-            if (p.length) return render(p, t, `GitHub: ${cfg.owner}/${cfg.repo}`, false);
-          }
-        }
-      } catch (_) {}
+      loadCapitalVars();
 
       if (location.protocol.startsWith("http")) {
         try {
@@ -276,33 +428,57 @@
         } catch (_) {}
       }
 
+      const cfg = getGhCfg();
+      if (cfg.owner && cfg.repo) {
+        try {
+          const p = await fetchGitHubCSV(cfg, "data/portfolio_history.csv");
+          let t = []; try { t = await fetchGitHubCSV(cfg, "data/closed_trades.csv"); } catch (_) {}
+          if (p.length) return render(p, t, `GitHub: ${cfg.owner}/${cfg.repo}`, false);
+        } catch (_) {}
+      }
+
       const demo = getDemo();
       render(demo.portfolio, demo.trades, "Demo Mode (รอข้อมูลจริงจากบอท)", true);
     }
 
-    $("btnSettings").onclick = () => {
-      const saved = localStorage.getItem("ai_bot_gh_cfg");
-      if (saved) {
-        const c = JSON.parse(saved);
-        $("ghOwner").value = c.owner || ""; $("ghRepo").value = c.repo || "";
-        $("ghBranch").value = c.branch || "main"; $("ghToken").value = c.token || "";
-      }
+    function openSettingsModal() {
+      const cfg = getGhCfg();
+      $("ghOwner").value = cfg.owner;
+      $("ghRepo").value = cfg.repo;
+      $("ghBranch").value = cfg.branch;
+      $("ghToken").value = cfg.token;
       $("modal").classList.add("open");
-    };
+    }
+
+    $("inCapital").addEventListener("input", updatePerSlotPreview);
+    $("inSlots").addEventListener("input", updatePerSlotPreview);
+    $("btnSaveCapital").onclick = saveCapitalVars;
+    $("btnSettings").onclick = openSettingsModal;
     $("btnClose").onclick = () => $("modal").classList.remove("open");
     $("btnRefresh").onclick = loadAuto;
+
     $("btnSaveGh").onclick = async () => {
-      const cfg = { owner: $("ghOwner").value.trim(), repo: $("ghRepo").value.trim(), branch: $("ghBranch").value.trim() || "main", token: $("ghToken").value.trim() };
+      const cfg = {
+        owner: $("ghOwner").value.trim(),
+        repo: $("ghRepo").value.trim(),
+        branch: $("ghBranch").value.trim() || "main",
+        token: $("ghToken").value.trim()
+      };
       if (!cfg.owner || !cfg.repo) return alert("กรุณากรอก Username และชื่อ Repo");
       localStorage.setItem("ai_bot_gh_cfg", JSON.stringify(cfg));
       $("modal").classList.remove("open");
-      await loadAuto();
+      await loadCapitalVars();
     };
-    $("btnDemo").onclick = () => {
-      localStorage.removeItem("ai_bot_gh_cfg");
-      const d = getDemo(); render(d.portfolio, d.trades, "Demo Mode (ข้อมูลจำลอง)", true);
+
+    $("btnClearToken").onclick = () => {
+      const cfg = getGhCfg();
+      cfg.token = "";
+      localStorage.setItem("ai_bot_gh_cfg", JSON.stringify(cfg));
+      $("ghToken").value = "";
       $("modal").classList.remove("open");
+      loadCapitalVars();
     };
+
     const bindFile = (el, cb) => el.addEventListener("change", (e) => {
       const f = e.target.files[0]; if (!f) return;
       const rd = new FileReader();
@@ -311,6 +487,7 @@
     });
     bindFile($("filePort"), (r) => { localPort = r; });
     bindFile($("fileTrades"), (r) => { localTrades = r; });
+
     loadAuto();
   </script>
 </body>
