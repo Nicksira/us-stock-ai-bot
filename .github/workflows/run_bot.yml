@@ -33,6 +33,7 @@ jobs:
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           MY_CAPITAL_THB: ${{ vars.MY_CAPITAL_THB || '5000' }}
           MY_MAX_SLOTS: ${{ vars.MY_MAX_SLOTS || '2' }}
         run: python auto_ai_bot.py
