@@ -9,12 +9,12 @@
   <meta name="theme-color" content="#0b0e14" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=2" />
   <link rel="icon" type="image/png" sizes="180x180" href="./apple-touch-icon.png?v=2" />
-  <title>Auto AI US Stock Bot V3.3 — Dashboard</title>
+  <title>Auto AI US Stock Bot V4.0 — Dashboard</title>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
   <style>
     :root {
       --bg: #0b0e14; --card: rgba(24, 29, 41, 0.88); --border: rgba(255, 255, 255, 0.09);
-      --text: #f3f6fb; --muted: #94a3b8; --blue: #38bdf8; --green: #34d399; --red: #fb7185; --amber: #fbbf24;
+      --text: #f3f6fb; --muted: #94a3b8; --blue: #38bdf8; --green: #34d399; --red: #fb7185; --amber: #fbbf24; --gold: #fde047;
     }
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
@@ -25,11 +25,13 @@
     .container { max-width: 1100px; margin: 0 auto; }
     .topbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
     h1 { margin: 0; font-size: 1.32rem; }
-    .subtitle { margin-top: 4px; font-size: 0.84rem; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .subtitle { margin-top: 6px; font-size: 0.84rem; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
     .pill { padding: 4px 10px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; border: 1px solid var(--border); background: rgba(56,189,248,.14); color: var(--blue); }
     .pill.demo { background: rgba(251,191,36,.14); color: var(--amber); }
     .pill.live { background: rgba(52,211,153,.14); color: var(--green); }
     .pill.risk { background: rgba(251,113,133,.14); color: var(--red); }
+    .pill.haven { background: rgba(250,204,21,.16); color: var(--gold); border-color: rgba(250,204,21,.38); }
+    .pill.brain { background: rgba(168,85,247,.16); color: #d8b4fe; border-color: rgba(168,85,247,.32); }
     .actions { display: flex; gap: 8px; flex-wrap: wrap; }
     button {
       background: rgba(255,255,255,.08); color: var(--text); border: 1px solid var(--border);
@@ -67,6 +69,7 @@
     .badge.tp { background: rgba(52,211,153,.16); color: var(--green); }
     .badge.sl { background: rgba(251,113,133,.16); color: var(--red); }
     .badge.ts { background: rgba(251,191,36,.16); color: var(--amber); }
+    .badge.rot { background: rgba(250,204,21,.16); color: var(--gold); }
     .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,.72); display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50; }
     .modal-bg.open { display: flex; }
     .modal { width: 100%; max-width: 460px; background: #131824; border: 1px solid var(--border); border-radius: 20px; padding: 20px; max-height: 90vh; overflow-y: auto; }
@@ -77,10 +80,12 @@
   <div class="container">
     <div class="topbar">
       <div>
-        <h1>Auto AI US Stock Bot V3.3</h1>
+        <h1>Auto AI US Stock Bot V4.0</h1>
         <div class="subtitle">
           <span id="sourceBadge" class="pill">กำลังโหลด...</span>
           <span id="regimeBadge" class="pill">SPY: -</span>
+          <span id="safeHavenBadge" class="pill haven" style="display:none;">🛡️ -</span>
+          <span id="brainBadge" class="pill brain" style="display:none;">🧠 -</span>
           <span id="lastUpdated">อัปเดตล่าสุด: -</span>
         </div>
       </div>
@@ -157,6 +162,7 @@
 
   <script>
     let eqChart = null, ddChart = null, localPort = null, localTrades = null;
+    const HAVEN_NAMES = { GLD: "GLD ทองคำ", TLT: "TLT พันธบัตรยาว", SGOV: "SGOV พันธบัตรสั้น" };
     const $ = (id) => document.getElementById(id);
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[m]));
     const fmtUSD = (v) => (v < 0 ? "-$" : "$") + Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -316,22 +322,31 @@
       });
     }
 
-    async function fetchRelative(path) {
+    async function fetchRelativeText(path) {
       const res = await fetchWithTimeout(`${path}?t=${Date.now()}`, { cache: "no-store" });
       if (!res.ok) throw new Error(res.status);
-      return parseCSV(await res.text());
+      return await res.text();
     }
 
-    async function fetchGitHubCSV(cfg, path) {
+    async function fetchGitHubText(cfg, path) {
       const url = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${path}?ref=${encodeURIComponent(cfg.branch || "main")}`;
       const headers = { Accept: "application/vnd.github+json" };
       if (cfg.token) headers.Authorization = `Bearer ${cfg.token}`;
       const res = await fetchWithTimeout(url, { headers });
       if (!res.ok) throw new Error(res.status);
       const data = await res.json();
-      if (!data.content) return [];
+      if (!data.content) return "";
       const bytes = Uint8Array.from(atob(data.content.replace(/\n/g, "")), (c) => c.charCodeAt(0));
-      return parseCSV(new TextDecoder("utf-8").decode(bytes));
+      return new TextDecoder("utf-8").decode(bytes);
+    }
+
+    async function fetchOptionalJSON(fetcher, path) {
+      try {
+        const raw = await fetcher(path);
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        return null;
+      }
     }
 
     function getDemo() {
@@ -342,10 +357,37 @@
         const d = new Date(Date.UTC(2026, 11, 15 + i)).toISOString().slice(0, 10);
         return { date: d, equity: eq.toFixed(2), daily_pnl: (eq - prev).toFixed(2), daily_pnl_pct: p.toFixed(2), open_positions: (i % 3) + 1, market_regime: i === 8 ? "CAUTION" : "BULL", live_winrate_pct: "75.0" };
       });
-      return { portfolio, trades: [] };
+      return { portfolio, trades: [], state: null, brain: null };
     }
 
-    function render(portRaw, tradesRaw, label, isDemo) {
+    function renderMetaBadges(reg, stateData, brainData) {
+      const havenEl = $("safeHavenBadge");
+      const heldHavens = Array.isArray(stateData?.active_safe_havens)
+        ? stateData.active_safe_havens.filter((s) => HAVEN_NAMES[s] || s)
+        : [];
+      const recHaven = (stateData?.recommended_safe_haven || "").trim();
+
+      if (heldHavens.length) {
+        const labels = heldHavens.map((s) => HAVEN_NAMES[s] || s).join(", ");
+        havenEl.textContent = `🛡️ ถือหลบภัย: ${labels}`;
+        havenEl.style.display = "inline-flex";
+      } else if (reg === "RISK_OFF" && recHaven) {
+        havenEl.textContent = `🛡️ โหมดหลบภัย: ${HAVEN_NAMES[recHaven] || recHaven}`;
+        havenEl.style.display = "inline-flex";
+      } else {
+        havenEl.style.display = "none";
+      }
+
+      const brainEl = $("brainBadge");
+      if (brainData?.champion_name) {
+        brainEl.textContent = `🧠 ${brainData.champion_name}`;
+        brainEl.style.display = "inline-flex";
+      } else {
+        brainEl.style.display = "none";
+      }
+    }
+
+    function render(portRaw, tradesRaw, label, isDemo, stateData = null, brainData = null) {
       const map = new Map();
       (portRaw || []).forEach((r) => { if (r.date && !isNaN(parseFloat(r.equity))) map.set(r.date, r); });
       const port = Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
@@ -369,11 +411,16 @@
       const reg = latest.market_regime || "BULL";
       $("regimeBadge").textContent = `SPY: ${reg}`;
       $("regimeBadge").className = "pill " + (reg === "BULL" ? "live" : (reg === "CAUTION" ? "demo" : "risk"));
+      renderMetaBadges(reg, stateData, brainData);
+
       $("kpiEquity").textContent = fmtUSD(eqs[eqs.length - 1]);
       $("kpiTotalRet").innerHTML = `สะสม: <span class="${totRet >= 0 ? "pos" : "neg"}">${totRet >= 0 ? "+" : ""}${totRet.toFixed(2)}%</span>`;
       $("kpiDailyPnl").textContent = fmtSign(dPnl);
       $("kpiDailyPnl").className = "kpi-val " + (dPnl >= 0 ? "pos" : "neg");
-      $("kpiOpenPos").textContent = `ถือครอง: ${latest.open_positions || 0}/4 ตัว (${dPct >= 0 ? "+" : ""}${dPct.toFixed(2)}%)`;
+
+      const heldHavens = Array.isArray(stateData?.active_safe_havens) ? stateData.active_safe_havens : [];
+      const havenSuffix = heldHavens.length ? ` | หลบภัย: ${heldHavens.join(",")}` : "";
+      $("kpiOpenPos").textContent = `ถือครอง: ${latest.open_positions || 0} ตัว (${dPct >= 0 ? "+" : ""}${dPct.toFixed(2)}%)${havenSuffix}`;
       $("kpiMaxDD").textContent = `${Math.min(...dds).toFixed(2)}%`;
       $("kpiCurDD").textContent = `Drawdown ล่าสุด: ${dds[dds.length - 1].toFixed(2)}%`;
 
@@ -411,7 +458,8 @@
       $("tradesBody").innerHTML = trades.length
         ? [...trades].reverse().map((t) => {
             const pnl = parseFloat(t.pnl) || 0, pct = parseFloat(t.pnl_pct) || 0, cls = pnl >= 0 ? "pos" : "neg";
-            const r = t.reason || "-", rCls = r.includes("TAKE") ? "tp" : (r.includes("STOP_LOSS") ? "sl" : "ts");
+            const r = t.reason || "-";
+            const rCls = r.includes("SAFE_HAVEN") ? "rot" : (r.includes("TAKE") ? "tp" : (r.includes("STOP_LOSS") ? "sl" : "ts"));
             return `<tr><td>${esc(t.closed_at)}</td><td><strong>${esc(t.symbol)}</strong></td><td class="num">${esc(t.qty)}</td><td class="num">${(parseFloat(t.entry_price)||0).toFixed(2)}</td><td class="num">${(parseFloat(t.exit_price)||0).toFixed(2)}</td><td class="num ${cls}"><strong>${fmtSign(pnl)}</strong></td><td class="num ${cls}">${pct>=0?"+":""}${pct.toFixed(2)}%</td><td><span class="badge ${rCls}">${esc(r)}</span></td></tr>`;
           }).join("")
         : '<tr><td colspan="8" class="empty">ยังไม่มีไม้ที่ปิดสถานะ — ตารางจะอัปเดตอัตโนมัติหลังปิดไม้แรก</td></tr>';
@@ -422,23 +470,32 @@
 
       if (location.protocol.startsWith("http")) {
         try {
-          const p = await fetchRelative("./data/portfolio_history.csv");
-          let t = []; try { t = await fetchRelative("./data/closed_trades.csv"); } catch (_) {}
-          if (p.length) return render(p, t, "Live Data (GitHub Pages)", false);
+          const p = parseCSV(await fetchRelativeText("./data/portfolio_history.csv"));
+          const [tRaw, stateData, brainData] = await Promise.all([
+            fetchRelativeText("./data/closed_trades.csv").catch(() => ""),
+            fetchOptionalJSON(fetchRelativeText, "./data/bot_state.json"),
+            fetchOptionalJSON(fetchRelativeText, "./data/learned_config.json")
+          ]);
+          if (p.length) return render(p, parseCSV(tRaw), "Live Data (GitHub Pages)", false, stateData, brainData);
         } catch (_) {}
       }
 
       const cfg = getGhCfg();
       if (cfg.owner && cfg.repo) {
         try {
-          const p = await fetchGitHubCSV(cfg, "data/portfolio_history.csv");
-          let t = []; try { t = await fetchGitHubCSV(cfg, "data/closed_trades.csv"); } catch (_) {}
-          if (p.length) return render(p, t, `GitHub: ${cfg.owner}/${cfg.repo}`, false);
+          const ghFetch = (path) => fetchGitHubText(cfg, path);
+          const p = parseCSV(await ghFetch("data/portfolio_history.csv"));
+          const [tRaw, stateData, brainData] = await Promise.all([
+            ghFetch("data/closed_trades.csv").catch(() => ""),
+            fetchOptionalJSON(ghFetch, "data/bot_state.json"),
+            fetchOptionalJSON(ghFetch, "data/learned_config.json")
+          ]);
+          if (p.length) return render(p, parseCSV(tRaw), `GitHub: ${cfg.owner}/${cfg.repo}`, false, stateData, brainData);
         } catch (_) {}
       }
 
       const demo = getDemo();
-      render(demo.portfolio, demo.trades, "Demo Mode (รอข้อมูลจริงจากบอท)", true);
+      render(demo.portfolio, demo.trades, "Demo Mode (รอข้อมูลจริงจากบอท)", true, demo.state, demo.brain);
     }
 
     function openSettingsModal() {

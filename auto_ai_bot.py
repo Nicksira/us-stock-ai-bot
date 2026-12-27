@@ -1539,6 +1539,8 @@ def run_flagship_bot() -> None:
                 skipped_notes.append(f"{sym}: ส่งคำสั่งไม่สำเร็จ ({exc})")
 
     # ด่าน E: บันทึกคำทำนาย, State และประวัติพอร์ตลง CSV
+    state["active_safe_havens"] = [p.symbol for p in positions if p.symbol in _SAFE_HAVENS]
+    state["recommended_safe_haven"] = safe_pick["symbol"] if safe_pick else ""
     append_prediction_log(pred_rows)
     save_state(state)
     append_csv_rows(
