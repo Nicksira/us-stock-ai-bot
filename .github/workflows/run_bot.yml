@@ -1,0 +1,46 @@
+name: Auto AI US Stock Bot V3.1 (Thai Fractional)
+
+on:
+  schedule:
+    # 14:50 UTC = 21:50 น. เวลาไทย (วันจันทร์-ศุกร์)
+    - cron: "50 14 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run-trading-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run Auto AI Bot V3.1
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MY_CAPITAL_THB: ${{ vars.MY_CAPITAL_THB || '5000' }}
+          MY_MAX_SLOTS: ${{ vars.MY_MAX_SLOTS || '2' }}
+        run: python auto_ai_bot.py
+
+      - name: Save Bot State & Performance Ledger
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          git diff --staged --quiet || git commit -m "chore: update daily portfolio ledger & state [skip ci]"
+          git push
