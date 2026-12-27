@@ -97,6 +97,54 @@ _DATA_DIR = Path("data")
 _STATE_FILE = _DATA_DIR / "bot_state.json"
 _PORTFOLIO_CSV = _DATA_DIR / "portfolio_history.csv"
 _TRADES_CSV = _DATA_DIR / "closed_trades.csv"
+_LEARNED_CONFIG_FILE = _DATA_DIR / "learned_config.json"
+_PRED_LOG_CSV = _DATA_DIR / "prediction_log.csv"
+_CHAMPION_NAME = "Balanced_V32"
+_SYMBOL_ADJ: Dict[str, float] = {}
+_MODEL_PARAMS: Dict[str, object] = {
+    "max_iter": 120,
+    "max_depth": 3,
+    "learning_rate": 0.04,
+    "min_samples_leaf": 20,
+    "l2_regularization": 1.5,
+}
+
+
+def load_learned_config() -> None:
+    global _SL_ATR, _TP_ATR, _MIN_AI_PROB, _RECENCY_DECAY, _MODEL_PARAMS, _SYMBOL_ADJ, _CHAMPION_NAME
+    if not _LEARNED_CONFIG_FILE.exists():
+        return
+    try:
+        cfg = json.loads(_LEARNED_CONFIG_FILE.read_text(encoding="utf-8"))
+        _CHAMPION_NAME = str(cfg.get("champion_name") or _CHAMPION_NAME)
+        _SL_ATR = float(cfg.get("sl_atr") or _SL_ATR)
+        _TP_ATR = float(cfg.get("tp_atr") or _TP_ATR)
+        _MIN_AI_PROB = float(cfg.get("min_ai_prob") or _MIN_AI_PROB)
+        _RECENCY_DECAY = float(cfg.get("recency_decay") or _RECENCY_DECAY)
+        if isinstance(cfg.get("model_params"), dict):
+            _MODEL_PARAMS.update(cfg["model_params"])
+        if isinstance(cfg.get("symbol_adjustments"), dict):
+            _SYMBOL_ADJ = {str(k): float(v) for k, v in cfg["symbol_adjustments"].items()}
+        print(f"[Brain] โหลดสมองแชมป์ล่าสุด: {_CHAMPION_NAME} (TP {_TP_ATR}x / SL {_SL_ATR}x | ปรับรายตัว {len(_SYMBOL_ADJ)} หุ้น)")
+    except Exception as exc:
+        print(f"[Brain] โหลด learned_config.json ไม่สำเร็จ (ใช้ค่ามาตรฐาน): {exc}")
+
+
+def append_prediction_log(rows: List[dict]) -> None:
+    if not rows:
+        return
+    cols = ["date", "symbol", "price", "atr", "live_prob", "tp_px", "sl_px", "regime", "ai_passed"]
+    new_df = pd.DataFrame(rows, columns=cols)
+    if _PRED_LOG_CSV.exists():
+        try:
+            old_df = pd.read_csv(_PRED_LOG_CSV)
+            combined = pd.concat([old_df, new_df], ignore_index=True)
+            combined = combined.drop_duplicates(subset=["date", "symbol"], keep="last")
+            combined.to_csv(_PRED_LOG_CSV, index=False, encoding="utf-8-sig")
+            return
+        except Exception:
+            pass
+    new_df.to_csv(_PRED_LOG_CSV, index=False, encoding="utf-8-sig")
 
 _FEATURES = [
     "ret_1d", "ret_5d", "ret_20d",
@@ -506,14 +554,7 @@ def analyze_with_ai(df: pd.DataFrame) -> Optional[dict]:
     sample_weights = np.exp(np.linspace(-_RECENCY_DECAY, 0.0, len(y)))
 
     def make_model():
-        return HistGradientBoostingClassifier(
-            max_iter=120,
-            max_depth=3,
-            learning_rate=0.04,
-            min_samples_leaf=20,
-            l2_regularization=1.5,
-            random_state=42,
-        )
+        return HistGradientBoostingClassifier(**_MODEL_PARAMS, random_state=42)
 
     tscv = TimeSeriesSplit(n_splits=4, gap=_HORIZON_DAYS)
     oos_probs, oos_true = [], []
@@ -947,7 +988,7 @@ def build_telegram_report(
     buying_blocked = kill_switch or drift_paused or cooldown_active or (regime_code == "RISK_OFF")
 
     lines = [
-        "🤖 <b>รายงานบอท AI หุ้นสหรัฐฯ V3.2 Anti-Fragile</b>",
+        f"🤖 <b>รายงานบอท AI V3.3 Self-Learning</b> [🧠 {html.escape(_CHAMPION_NAME)}]",
         f"🕒 {html.escape(now_th)}",
         "",
         f"📱 <b>โพยซื้อเศษหุ้นในแอปไทย (ทุน ฿{my_capital_thb:,.0f} | สูงสุด {my_max_slots} ไม้)</b>",
@@ -1047,6 +1088,7 @@ def build_telegram_report(
 # 8. MAIN ORCHESTRATOR
 # ==============================================================================
 def run_flagship_bot() -> None:
+    load_learned_config()
     api_key, secret_key = load_or_ask_keys()
     my_capital_thb = get_float_env("MY_CAPITAL_THB", _DEFAULT_CAPITAL_THB)
     my_max_slots = get_int_env("MY_MAX_SLOTS", _DEFAULT_MY_MAX_SLOTS)
@@ -1141,6 +1183,7 @@ def run_flagship_bot() -> None:
 
     # ด่าน C: สแกนหุ้น 16 ตัวด้วย Recency-Weighted AI + Gap Guard + Earnings Filter
     scan_rows: List[dict] = []
+    pred_rows: List[dict] = []
     buy_candidates: List[dict] = []
     can_buy_overall = market_allow_buy and not kill_switch and not drift_paused and not cooldown_active
 
@@ -1152,12 +1195,24 @@ def run_flagship_bot() -> None:
         if not res:
             continue
 
+        sym_req_prob = min(0.80, max(0.54, _MIN_AI_PROB + _SYMBOL_ADJ.get(sym, 0.0)))
         ai_passed = (
             res["trend_ok"]
             and res["past_signals"] >= _MIN_PAST_SIGNALS
             and res["past_acc"] >= _MIN_PAST_ACC
-            and res["live_prob"] >= _MIN_AI_PROB
+            and res["live_prob"] >= sym_req_prob
         )
+        pred_rows.append({
+            "date": today_str,
+            "symbol": sym,
+            "price": round(res["price"], 2),
+            "atr": round(res["atr"], 4),
+            "live_prob": round(res["live_prob"], 4),
+            "tp_px": res["take_profit"],
+            "sl_px": res["stop_loss"],
+            "regime": regime_code,
+            "ai_passed": ai_passed,
+        })
 
         near_earnings, earn_date_str = (False, "")
         if ai_passed and res["gap_safe"] and res["vol_safe"] and sym not in active_symbols:
@@ -1266,6 +1321,7 @@ def run_flagship_bot() -> None:
                 skipped_notes.append(f"{sym}: ส่งคำสั่งไม่สำเร็จ ({exc})")
 
     # ด่าน E: บันทึก State และประวัติมูลค่าพอร์ตรายวันลง CSV
+    append_prediction_log(pred_rows)
     save_state(state)
     append_csv_rows(
         _PORTFOLIO_CSV,
