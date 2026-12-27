@@ -42,7 +42,7 @@ from alpaca.trading.requests import (
 warnings.filterwarnings("ignore")
 
 # ==============================================================================
-# ค่ามาตรฐานระดับโปรดักชัน (Zero-Config)
+# ค่ามาตรฐานระดับโปรดักชัน V3.2 (Anti-Fragile Edition)
 # ==============================================================================
 _UNIVERSE: Dict[str, str] = {
     "NVDA": "Tech", "MSFT": "Tech", "AAPL": "Tech", "AVGO": "Tech",
@@ -53,6 +53,7 @@ _UNIVERSE: Dict[str, str] = {
 }
 _BENCHMARK = "SPY"
 
+# พารามิเตอร์ AI & Triple Barrier
 _HORIZON_DAYS = 10
 _SL_ATR = 1.5
 _TP_ATR = 3.0
@@ -61,7 +62,19 @@ _TRAIL_DIST_ATR = 1.2
 _MIN_AI_PROB = 0.58
 _MIN_PAST_ACC = 0.48
 _MIN_PAST_SIGNALS = 5
+_RECENCY_DECAY = 1.5          # ถ่วงน้ำหนักข้อมูลล่าสุดมากกว่าอดีต 4 ปีก่อน ~4.5 เท่า (กัน Regime Shift)
 
+# พารามิเตอร์เกราะป้องกัน V3.2 (Anti-Whipsaw & Gap Guard)
+_VIX_CAUTION = 20.0           # VIX >= 20 ลดขนาดไม้เหลือ 50%
+_VIX_BLOCK = 25.0             # VIX >= 25 หยุดซื้อทันที
+_VIX_SPIKE_CAUTION = 12.0     # VIX วันเดียวพุ่ง >= 12% ลดขนาดไม้เหลือ 50%
+_VIX_SPIKE_BLOCK = 20.0       # VIX วันเดียวพุ่ง >= 20% หยุดซื้อทันที
+_MAX_OVERNIGHT_GAP = 0.03     # ห้ามซื้อหุ้นที่เปิดกระโดดเกิน ±3% จากราคาปิดก่อนหน้า
+_MAX_ATR_PCT = 0.055          # ห้ามซื้อหุ้นที่ผันผวนรายวันเกิน 5.5% (เสี่ยง Gap ทะลุ SL)
+_LOSS_STREAK_LIMIT = 3        # แพ้ติดกัน 3 ไม้รวด -> พักซื้อชั่วคราว
+_COOLDOWN_DAYS = 3            # พักซื้อ 3 วันเมื่อชน Loss Streak
+
+# พารามิเตอร์บริหารความเสี่ยงพอร์ต
 _RISK_PER_TRADE = 0.01
 _MAX_PER_STOCK = 0.15
 _MAX_POSITIONS = 4
@@ -72,9 +85,13 @@ _DAILY_KILL_SWITCH = -0.02
 _DRIFT_WINDOW = 10
 _DRIFT_MIN_WINRATE = 0.25
 
+# ค่าตั้งต้นสำหรับโพยซื้อเศษหุ้นในแอปไทย
 _DEFAULT_CAPITAL_THB = 5000.0
 _DEFAULT_MY_MAX_SLOTS = 2
 _FALLBACK_USD_THB = 34.0
+_THAI_MIN_TP_PCT = 4.0        # หุ้นต้องมีเป้ากำไรอย่างน้อย 4% ถึงคุ้มค่าแลกเงิน/ค่าธรรมเนียม
+_THAI_FEE_FX_DRAG = 0.008     # เผื่อส่วนต่างค่าแลกเงิน+ค่าธรรมเนียมไปกลับ ~0.8%
+_THAI_MAX_CHASE_PCT = 0.015   # ห้ามไล่ซื้อถ้าราคาวิ่งหนีราคาอ้างอิงเกิน +1.5%
 
 _DATA_DIR = Path("data")
 _STATE_FILE = _DATA_DIR / "bot_state.json"
@@ -90,6 +107,9 @@ _FEATURES = [
 ]
 
 
+# ==============================================================================
+# 1. ENV HELPERS, FX, VIX, TELEGRAM & STATE
+# ==============================================================================
 def get_float_env(name: str, default: float) -> float:
     raw = (os.getenv(name) or "").strip().replace(",", "")
     if not raw:
@@ -122,6 +142,84 @@ def fetch_usd_thb_rate() -> float:
     except Exception:
         pass
     return _FALLBACK_USD_THB
+
+
+def fetch_vix_metrics() -> Tuple[float, float]:
+    """ดึงระดับดัชนีความกลัว ^VIX ล่าสุด และ % เปลี่ยนแปลง 1 วัน"""
+    try:
+        vix = yf.Ticker("^VIX").history(period="1mo", interval="1d")
+        closes = vix["Close"].dropna()
+        if len(closes) >= 2:
+            cur = float(closes.iloc[-1])
+            prev = float(closes.iloc[-2])
+            chg_pct = ((cur / prev) - 1.0) * 100.0 if prev > 0 else 0.0
+            return round(cur, 2), round(chg_pct, 2)
+        if len(closes) == 1:
+            return round(float(closes.iloc[-1]), 2), 0.0
+    except Exception as exc:
+        print(f"[VIX] ดึงข้อมูล ^VIX ไม่สำเร็จ (ใช้ค่ากลาง 18.0): {exc}")
+    return 18.0, 0.0
+
+
+def evaluate_market_regime(
+    spy_df: pd.DataFrame, vix_level: float, vix_chg_pct: float
+) -> Tuple[str, float, str]:
+    """
+    วิเคราะห์ภาวะตลาดแบบ Anti-Whipsaw + Regime Shift:
+    คืนค่า (regime_code, size_multiplier, reason_th)
+      - "BULL"     -> size 1.0 (ปกติ เทรนด์ชัด VIX สงบ)
+      - "CAUTION"  -> size 0.5 (ตลาดไซด์เวย์/ปริ่ม EMA50 หรือ VIX เริ่มสูง ลดขนาดไม้ครึ่งหนึ่ง)
+      - "RISK_OFF" -> size 0.0 (ขาลง หรือ VIX พุ่งแรง หยุดซื้อ 100%)
+    """
+    close = spy_df["close"]
+    high = spy_df["high"]
+    low = spy_df["low"]
+
+    spy_close = float(close.iloc[-1])
+    ema20 = float(close.ewm(span=20, adjust=False).mean().iloc[-1])
+    ema50 = float(close.ewm(span=50, adjust=False).mean().iloc[-1])
+    ema200 = float(close.ewm(span=200, adjust=False).mean().iloc[-1])
+
+    # คำนวณ SPY ADX(14) เพื่อตรวจจับตลาดไร้เทรนด์ (Whipsaw)
+    prev_c = close.shift(1)
+    tr = pd.concat([(high - low), (high - prev_c).abs(), (low - prev_c).abs()], axis=1).max(axis=1)
+    atr14 = tr.ewm(alpha=1 / 14, adjust=False).mean()
+    up_m, dn_m = high.diff(), -low.diff()
+    p_dm = pd.Series(np.where((up_m > dn_m) & (up_m > 0), up_m, 0.0), index=spy_df.index)
+    m_dm = pd.Series(np.where((dn_m > up_m) & (dn_m > 0), dn_m, 0.0), index=spy_df.index)
+    p_di = 100.0 * (p_dm.ewm(alpha=1 / 14, adjust=False).mean() / atr14.replace(0, np.nan))
+    m_di = 100.0 * (m_dm.ewm(alpha=1 / 14, adjust=False).mean() / atr14.replace(0, np.nan))
+    dx = 100.0 * (p_di - m_di).abs() / (p_di + m_di).replace(0, np.nan)
+    spy_adx = float(dx.ewm(alpha=1 / 14, adjust=False).mean().iloc[-1])
+
+    dist_ema50 = (spy_close / ema50) - 1.0 if ema50 > 0 else 0.0
+
+    # ด่าน 1: RISK_OFF (หยุดซื้อ 100%)
+    if spy_close < ema200:
+        return "RISK_OFF", 0.0, "ตลาดใหญ่ SPY ต่ำกว่า EMA200 (ขาลงระยะยาว)"
+    if spy_close < ema50:
+        return "RISK_OFF", 0.0, "SPY ต่ำกว่าเส้นแนวโน้ม EMA50"
+    if vix_level >= _VIX_BLOCK:
+        return "RISK_OFF", 0.0, f"ดัชนีความกลัว VIX สูงเกินเกณฑ์ ({vix_level:.1f})"
+    if vix_chg_pct >= _VIX_SPIKE_BLOCK:
+        return "RISK_OFF", 0.0, f"VIX พุ่งกระชากในวันเดียว {vix_chg_pct:+.1f}% (เสี่ยงช็อก)"
+
+    # ด่าน 2: CAUTION (ลดขนาดไม้เหลือ 50% กัน Whipsaw)
+    caution_reasons = []
+    if vix_level >= _VIX_CAUTION:
+        caution_reasons.append(f"VIX อยู่ในโซนผันผวน ({vix_level:.1f})")
+    if vix_chg_pct >= _VIX_SPIKE_CAUTION:
+        caution_reasons.append(f"VIX ดีดตัวแรง ({vix_chg_pct:+.1f}%)")
+    if ema20 < ema50:
+        caution_reasons.append("SPY ระยะสั้นยังไม่พ้นฐาน (EMA20 < EMA50)")
+    if dist_ema50 < 0.012 and spy_adx < 18.0:
+        caution_reasons.append(f"SPY ไซด์เวย์ปริ่ม EMA50 (ADX {spy_adx:.1f})")
+
+    if caution_reasons:
+        return "CAUTION", 0.5, " | ".join(caution_reasons)
+
+    # ด่าน 3: BULL (ปกติ เต็มกำลัง)
+    return "BULL", 1.0, f"ขาขึ้นชัดเจน (VIX {vix_level:.1f} | ADX {spy_adx:.1f})"
 
 
 def send_telegram_message(html_message: str) -> None:
@@ -211,6 +309,9 @@ def load_or_ask_keys() -> Tuple[str, str]:
     return api_key, secret_key
 
 
+# ==============================================================================
+# 2. DATA PIPELINE & EARNINGS BLACKOUT
+# ==============================================================================
 def fetch_consolidated_bars(
     symbols: List[str], data_client: StockHistoricalDataClient
 ) -> Dict[str, pd.DataFrame]:
@@ -312,6 +413,9 @@ def check_earnings_blackout(symbol: str, blackout_days: int = _EARNINGS_BLACKOUT
     return False, ""
 
 
+# ==============================================================================
+# 3. FEATURE ENGINEERING & RECENCY-WEIGHTED AI ENGINE (กัน Regime Shift)
+# ==============================================================================
 def build_features(df: pd.DataFrame, spy_df: pd.DataFrame) -> pd.DataFrame:
     d = df.copy()
     close, high, low, open_, vol = d["close"], d["high"], d["low"], d["open"], d["volume"]
@@ -398,6 +502,9 @@ def analyze_with_ai(df: pd.DataFrame) -> Optional[dict]:
     if len(np.unique(y)) < 2:
         return None
 
+    # Time-Decay Weighting: ให้โมเดลปรับตัวเข้ากับภาวะตลาดล่าสุดเร็วขึ้นเมื่อเกิด Regime Shift
+    sample_weights = np.exp(np.linspace(-_RECENCY_DECAY, 0.0, len(y)))
+
     def make_model():
         return HistGradientBoostingClassifier(
             max_iter=120,
@@ -414,7 +521,7 @@ def analyze_with_ai(df: pd.DataFrame) -> Optional[dict]:
         if len(np.unique(y[tr_idx])) < 2:
             continue
         m = make_model()
-        m.fit(X[tr_idx], y[tr_idx])
+        m.fit(X[tr_idx], y[tr_idx], sample_weight=sample_weights[tr_idx])
         oos_probs.extend(m.predict_proba(X[val_idx])[:, 1].tolist())
         oos_true.extend(y[val_idx].tolist())
 
@@ -426,17 +533,29 @@ def analyze_with_ai(df: pd.DataFrame) -> Optional[dict]:
     past_acc = float(precision_score(oos_true, preds, zero_division=0)) if past_signals > 0 else 0.0
 
     final_model = make_model()
-    final_model.fit(X, y)
+    final_model.fit(X, y, sample_weight=sample_weights)
     live_prob = float(final_model.predict_proba(live_row.to_numpy())[0, 1])
 
     latest = work.iloc[-1]
+    prev_close = float(work["close"].iloc[-2]) if len(work) >= 2 else float(latest["close"])
     price = float(latest["close"])
+    open_px = float(latest["open"])
     atr = float(latest["atr14"])
+    atr_pct = float(latest["atr_pct"])
+
+    # Overnight Gap Guard & High Volatility Cap
+    overnight_gap_pct = abs((open_px / prev_close) - 1.0) if prev_close > 0 else 0.0
+    gap_safe = overnight_gap_pct < _MAX_OVERNIGHT_GAP
+    vol_safe = atr_pct <= _MAX_ATR_PCT
     trend_ok = bool(price > latest["ema50"] and latest["adx14"] >= 18.0 and latest["rsi14"] < 72.0)
 
     return {
         "price": price,
         "atr": atr,
+        "atr_pct": atr_pct,
+        "overnight_gap_pct": overnight_gap_pct,
+        "gap_safe": gap_safe,
+        "vol_safe": vol_safe,
         "live_prob": live_prob,
         "past_acc": past_acc,
         "past_signals": past_signals,
@@ -446,6 +565,9 @@ def analyze_with_ai(df: pd.DataFrame) -> Optional[dict]:
     }
 
 
+# ==============================================================================
+# 4. ACTIVE POSITION MANAGER (TIME-STOP + TRAILING STOP)
+# ==============================================================================
 def manage_existing_positions(
     trading: TradingClient,
     positions: list,
@@ -522,7 +644,7 @@ def manage_existing_positions(
                 pl = float(pos.unrealized_pl)
                 actions.append(
                     f"⏱️ [TIME-STOP] ปิด {sym} หลังถือครบ {trading_days_held} วันทำการ "
-                    f"(ราคา ~${cur_px:,.2f} | P&L ${pl:+,.2f}) -> แนะนำกดขายในแอปไทยตามด้วย"
+                    f"(~${cur_px:,.2f} | P&L ${pl:+,.2f}) -> กดขายปิดไม้ในแอปไทยตามด้วย!"
                 )
             except Exception as exc:
                 actions.append(f"⚠️ ปิด Time-Stop {sym} ไม่สำเร็จ: {exc}")
@@ -547,8 +669,8 @@ def manage_existing_positions(
                             order_data=ReplaceOrderRequest(stop_price=target_sl),
                         )
                         actions.append(
-                            f"🔒 [TRAIL SL] เลื่อนจุดตัดขาดทุน {sym} เป็น ${target_sl:,.2f} "
-                            f"(ล็อกกำไรเหนือทุน ${entry_px:,.2f}) -> ปรับจุดเฝ้าขายในแอปไทยตามได้"
+                            f"🔒 [TRAIL SL] เลื่อน SL ของ {sym} ขึ้นเป็น ${target_sl:,.2f} "
+                            f"(ล็อกกำไรเหนือทุน ${entry_px:,.2f}) -> ปรับ Price Alert SL ในแอปไทยตาม!"
                         )
                     except Exception as exc:
                         actions.append(f"⚠️ เลื่อน Trailing SL {sym} ไม่สำเร็จ: {exc}")
@@ -556,9 +678,15 @@ def manage_existing_positions(
     return actions, closed_symbols
 
 
-def reconcile_closed_trades_and_check_drift(
-    trading: TradingClient, state: dict, active_pos_syms: set
-) -> Tuple[List[dict], Optional[float], int, bool]:
+# ==============================================================================
+# 5. CLOSED TRADES RECONCILIATION, DRIFT & LOSS-STREAK COOLDOWN
+# ==============================================================================
+def reconcile_closed_trades_and_guards(
+    trading: TradingClient,
+    state: dict,
+    active_pos_syms: set,
+    now_th_dt: datetime,
+) -> Tuple[List[dict], Optional[float], int, bool, bool, str]:
     recorded_ids = set(state.get("recorded_order_ids", []))
     open_meta = state.get("open_meta", {})
     newly_closed: List[dict] = []
@@ -608,7 +736,7 @@ def reconcile_closed_trades_and_check_drift(
             closed_at = (
                 o.filled_at.astimezone(timezone(timedelta(hours=7))).strftime("%Y-%m-%d %H:%M")
                 if o.filled_at
-                else datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d %H:%M")
+                else now_th_dt.strftime("%Y-%m-%d %H:%M")
             )
 
             newly_closed.append({
@@ -640,6 +768,8 @@ def reconcile_closed_trades_and_check_drift(
     live_winrate: Optional[float] = None
     total_closed = 0
     drift_paused = False
+    cooldown_active = False
+    cooldown_note = ""
 
     if _TRADES_CSV.exists():
         try:
@@ -651,12 +781,32 @@ def reconcile_closed_trades_and_check_drift(
                 live_winrate = float((recent["pnl"] > 0).mean())
                 if len(recent) >= _DRIFT_WINDOW and live_winrate < _DRIFT_MIN_WINRATE:
                     drift_paused = True
+
+                # ตรวจจับ Loss Streak Cooldown (แพ้ติดกัน 3 ไม้รวด -> พักซื้อ 3 วันกัน Whipsaw)
+                if len(valid_df) >= _LOSS_STREAK_LIMIT:
+                    last_k = valid_df.tail(_LOSS_STREAK_LIMIT)
+                    if (last_k["pnl"] < 0).all():
+                        last_closed_str = str(last_k.iloc[-1]["closed_at"])
+                        try:
+                            last_dt = datetime.strptime(last_closed_str[:16], "%Y-%m-%d %H:%M").replace(
+                                tzinfo=timezone(timedelta(hours=7))
+                            )
+                            days_since = (now_th_dt - last_dt).days
+                            if days_since < _COOLDOWN_DAYS:
+                                cooldown_active = True
+                                remain = _COOLDOWN_DAYS - days_since
+                                cooldown_note = f"แพ้ติดกัน {_LOSS_STREAK_LIMIT} ไม้ -> พักระบบกัน Whipsaw อีก {remain} วัน"
+                        except Exception:
+                            pass
         except Exception:
             pass
 
-    return newly_closed, live_winrate, total_closed, drift_paused
+    return newly_closed, live_winrate, total_closed, drift_paused, cooldown_active, cooldown_note
 
 
+# ==============================================================================
+# 6. CORRELATION GUARD & THAI APP CHEAT-SHEET BUILDER (สุทธิหลังค่าแลกเงิน)
+# ==============================================================================
 def max_correlation_with_held(
     cand_sym: str, held_syms: set, market_data: Dict[str, pd.DataFrame]
 ) -> float:
@@ -683,13 +833,15 @@ def build_thai_app_picks(
     my_capital_thb: float,
     my_max_slots: int,
     usd_thb: float,
-) -> List[dict]:
-    if not buy_candidates:
-        return []
+    size_mult: float,
+) -> Tuple[List[dict], List[str]]:
+    if not buy_candidates or size_mult <= 0:
+        return [], []
 
-    thb_per_trade = my_capital_thb / my_max_slots
+    thb_per_trade = (my_capital_thb / my_max_slots) * size_mult
     usd_per_trade = thb_per_trade / usd_thb
     picks: List[dict] = []
+    filtered_notes: List[str] = []
     check_set = set(held_symbols)
 
     for cand in sorted(buy_candidates, key=lambda x: x["live_prob"], reverse=True):
@@ -705,6 +857,16 @@ def build_thai_app_picks(
         tp_pct = ((tp_px / entry_px) - 1.0) * 100.0
         sl_pct = ((sl_px / entry_px) - 1.0) * 100.0
 
+        # ด่านกันค่าแลกเงินกินกำไร: เป้ากำไรต้อง >= 4% เท่านั้นถึงจะส่งโพยให้แอปไทย
+        if tp_pct < _THAI_MIN_TP_PCT:
+            filtered_notes.append(f"{sym}: ตัดออกจากโพยแอปไทย เพราะเป้า TP ({tp_pct:.1f}%) แคบเกินไม่คุ้มค่าแลกเงิน")
+            continue
+
+        # หักส่วนต่างค่าแลกเงิน/ค่าธรรมเนียม ~0.8% เพื่อให้เห็นตัวเลขบาทสุทธิจริง
+        net_tp_pct = tp_pct - (_THAI_FEE_FX_DRAG * 100.0)
+        net_sl_pct = sl_pct - (_THAI_FEE_FX_DRAG * 100.0)
+        max_chase_px = round(entry_px * (1.0 + _THAI_MAX_CHASE_PCT), 2)
+
         picks.append({
             "symbol": sym,
             "sector": cand["sector"],
@@ -712,29 +874,38 @@ def build_thai_app_picks(
             "thb_amount": thb_per_trade,
             "usd_amount": usd_per_trade,
             "entry_px": entry_px,
+            "max_chase_px": max_chase_px,
             "tp_px": tp_px,
             "sl_px": sl_px,
             "tp_pct": tp_pct,
             "sl_pct": sl_pct,
-            "est_tp_thb": thb_per_trade * (tp_pct / 100.0),
-            "est_sl_thb": thb_per_trade * (sl_pct / 100.0),
+            "est_net_tp_thb": thb_per_trade * (net_tp_pct / 100.0),
+            "est_net_sl_thb": thb_per_trade * (net_sl_pct / 100.0),
         })
         check_set.add(sym)
 
-    return picks
+    return picks, filtered_notes
 
 
+# ==============================================================================
+# 7. TELEGRAM REPORT BUILDER
+# ==============================================================================
 def build_telegram_report(
     now_th: str,
     equity: float,
     daily_pnl: float,
     daily_pnl_pct: float,
-    buying_power: float,
     positions: list,
     market_open: bool,
-    market_safe: bool,
+    regime_code: str,
+    size_mult: float,
+    regime_reason: str,
+    vix_level: float,
+    vix_chg_pct: float,
     kill_switch: bool,
     drift_paused: bool,
+    cooldown_active: bool,
+    cooldown_note: str,
     live_winrate: Optional[float],
     total_closed: int,
     mgmt_actions: List[str],
@@ -749,48 +920,66 @@ def build_telegram_report(
 ) -> str:
     pnl_emoji = "🟢" if daily_pnl >= 0 else "🔴"
     market_txt = "🟢 เปิดทำการ" if market_open else "⏸️ ปิดอยู่ (โพยเตรียมล่วงหน้า)"
-    regime_txt = "🟢 ปกติ/ขาขึ้น" if market_safe else "🟡 ตลาดอ่อนแอ (งดซื้อ)"
-    safety_txt = (
-        "🚨 ล็อกหยุดซื้อ (ลบเกิน 2%)"
-        if kill_switch
-        else ("🚨 พักระบบ (AI Drift ต่ำกว่าเกณฑ์)" if drift_paused else "🟢 ทำงานปกติทุกด่าน")
-    )
+
+    if regime_code == "BULL":
+        regime_txt = f"🟢 ปกติเต็มกำลัง 100% ({regime_reason})"
+    elif regime_code == "CAUTION":
+        regime_txt = f"🟡 ระวัง Whipsaw ลดไม้เหลือ 50% ({regime_reason})"
+    else:
+        regime_txt = f"🔴 งดซื้อ 0% ({regime_reason})"
+
+    if kill_switch:
+        safety_txt = "🚨 ล็อกหยุดซื้อ (พอร์ตวันนี้ลบเกิน 2%)"
+    elif drift_paused:
+        safety_txt = "🚨 พักระบบ (AI Drift ต่ำกว่าเกณฑ์)"
+    elif cooldown_active:
+        safety_txt = f"🧊 คูลดาวน์ ({cooldown_note})"
+    else:
+        safety_txt = "🟢 ทำงานปกติทุกด่าน"
+
     wr_txt = (
         f"{live_winrate * 100:.1f}% (จาก {total_closed} ไม้)"
         if live_winrate is not None
         else "กำลังสะสมสถิติ"
     )
-    thb_per_slot = my_capital_thb / my_max_slots
+
+    eff_thb_per_slot = (my_capital_thb / my_max_slots) * max(size_mult, 0.0)
+    buying_blocked = kill_switch or drift_paused or cooldown_active or (regime_code == "RISK_OFF")
 
     lines = [
-        "🤖 <b>รายงานบอท AI หุ้นสหรัฐฯ V3.1</b>",
+        "🤖 <b>รายงานบอท AI หุ้นสหรัฐฯ V3.2 Anti-Fragile</b>",
         f"🕒 {html.escape(now_th)}",
         "",
         f"📱 <b>โพยซื้อเศษหุ้นในแอปไทย (ทุน ฿{my_capital_thb:,.0f} | สูงสุด {my_max_slots} ไม้)</b>",
-        f"• งบต่อไม้: <b>฿{thb_per_slot:,.0f}</b> (~${thb_per_slot / usd_thb:,.2f} @ {usd_thb:.2f} บ./$)",
     ]
 
-    if kill_switch or drift_paused or not market_safe:
+    if buying_blocked:
         reason_stop = (
-            "ระบบเบรกฉุกเฉินทำงาน" if kill_switch
-            else ("AI Drift ต่ำกว่าเกณฑ์" if drift_paused else "ตลาดรวม SPY อ่อนแอ")
+            "เบรกฉุกเฉิน Daily Loss Limit" if kill_switch
+            else ("AI Drift ต่ำกว่าเกณฑ์" if drift_paused
+            else (cooldown_note if cooldown_active else regime_reason))
         )
-        lines.append(f"• ⛔ <b>วันนี้งดซื้อใหม่</b> ({reason_stop}) แนะนำถือเงินสดรอ")
-    elif thai_picks:
-        mode_note = "พร้อมกดซื้อตามได้ทันที" if market_open else "ตลาดยังไม่เปิด (เตรียมโพยไว้รอคืนนี้)"
-        lines.append(f"• สถานะโพย: <b>{mode_note}</b>")
-        for idx, p in enumerate(thai_picks, start=1):
-            lines.extend([
-                "",
-                f"<b>{idx}. {html.escape(p['symbol'])}</b> [{html.escape(p['sector'])}] • AI มั่นใจ <b>{p['prob']:.1f}%</b>",
-                f"   💵 กดซื้อเศษหุ้น: <b>฿{p['thb_amount']:,.0f}</b> (~${p['usd_amount']:,.2f})",
-                f"   🎯 ราคาเข้าอ้างอิง: <b>${p['entry_px']:,.2f}</b>",
-                f"   🟢 เป้าทำกำไร (TP): <b>${p['tp_px']:,.2f}</b> ({p['tp_pct']:+.1f}% | ~฿{p['est_tp_thb']:+,.0f})",
-                f"   🔴 จุดตัดขาดทุน (SL): <b>${p['sl_px']:,.2f}</b> ({p['sl_pct']:+.1f}% | ~฿{p['est_sl_thb']:+,.0f})",
-            ])
-        lines.append("<i>* หากถือครบจำนวนไม้สูงสุดในแอปไทยแล้ว ให้ข้ามโพยใหม่จนกว่าจะปิดไม้เดิม</i>")
+        lines.append(f"• ⛔ <b>วันนี้งดซื้อใหม่</b> ({html.escape(reason_stop)}) แนะนำถือเงินสดรอ")
     else:
-        lines.append("• ⏳ วันนี้ยังไม่มีหุ้นผ่านเกณฑ์ครบทุกด่าน ถือเงินสดรอจังหวะ")
+        size_label = "ขนาดไม้ปกติ 100%" if size_mult >= 1.0 else "โหมดระวัง Whipsaw ลดขนาดไม้เหลือ 50%"
+        lines.append(
+            f"• งบต่อไม้รอบนี้: <b>฿{eff_thb_per_slot:,.0f}</b> (~${eff_thb_per_slot / usd_thb:,.2f} @ {usd_thb:.2f} บ./$) [{size_label}]"
+        )
+        if thai_picks:
+            mode_note = "พร้อมกดซื้อตามได้ทันที" if market_open else "ตลาดยังไม่เปิด (เตรียมโพยไว้รอคืนนี้)"
+            lines.append(f"• สถานะโพย: <b>{mode_note}</b>")
+            for idx, p in enumerate(thai_picks, start=1):
+                lines.extend([
+                    "",
+                    f"<b>{idx}. {html.escape(p['symbol'])}</b> [{html.escape(p['sector'])}] • AI มั่นใจ <b>{p['prob']:.1f}%</b>",
+                    f"   💵 กดซื้อเศษหุ้น: <b>฿{p['thb_amount']:,.0f}</b> (~${p['usd_amount']:,.2f})",
+                    f"   🎯 ราคาอ้างอิง: <b>${p['entry_px']:,.2f}</b> (⛔ ห้ามไล่ซื้อเกิน <b>${p['max_chase_px']:,.2f}</b>)",
+                    f"   🟢 ตั้ง Limit Sell / Alert TP: <b>${p['tp_px']:,.2f}</b> ({p['tp_pct']:+.1f}% | สุทธิ ~฿{p['est_net_tp_thb']:+,.0f})",
+                    f"   🔴 ตั้ง Alert SL: <b>${p['sl_px']:,.2f}</b> ({p['sl_pct']:+.1f}% | สุทธิ ~฿{p['est_net_sl_thb']:+,.0f})",
+                ])
+            lines.append("<i>* ตัวเลขบาทหักเผื่อค่าแลกเงิน/ค่าธรรมเนียม ~0.8% แล้ว | ถือครบ 2 ตัวให้ข้ามโพยใหม่</i>")
+        else:
+            lines.append("• ⏳ วันนี้ยังไม่มีหุ้นผ่านเกณฑ์ครบทุกด่าน (รวมด่าน Gap และความคุ้มค่าแลกเงิน) ถือเงินสดรอ")
 
     if mgmt_actions:
         lines.append("")
@@ -800,13 +989,14 @@ def build_telegram_report(
 
     if newly_closed:
         lines.append("")
-        lines.append("🏁 <b>ไม้ที่เพิ่งปิดสถานะในพอร์ตจำลอง</b>")
+        lines.append("🏁 <b>ไม้ที่เพิ่งปิดสถานะในพอร์ตจำลอง (เช็กขายตามวินัย!)</b>")
         for t in newly_closed:
             icon = "🟢" if t["pnl"] >= 0 else "🔴"
             lines.append(
                 f"• {icon} <b>{html.escape(t['symbol'])}</b> {t['pnl']:+,.2f}$ ({t['pnl_pct']:+.1f}%) "
                 f"[{html.escape(t['reason'])}]"
             )
+        lines.append("<i>👉 หากยังมีหุ้นด้านบนค้างอยู่ในแอปไทย ให้กดขายปิดไม้ตามแผนเพื่อรักษาวินัย 2:1</i>")
 
     lines.extend([
         "",
@@ -826,9 +1016,10 @@ def build_telegram_report(
 
     lines.extend([
         "",
-        "🛡️ <b>สถานะตลาด & Top ผลสแกน AI</b>",
-        f"• ตลาด: {market_txt} | SPY: {regime_txt}",
-        f"• เกราะป้องกัน: {safety_txt}",
+        "🛡️ <b>เกราะป้องกันตลาด & Top ผลสแกน AI</b>",
+        f"• ตลาด: {market_txt} | VIX: <b>{vix_level:.1f}</b> ({vix_chg_pct:+.1f}%)",
+        f"• ภาวะ SPY: {html.escape(regime_txt)}",
+        f"• ระบบความปลอดภัย: {html.escape(safety_txt)}",
     ])
 
     top_rows = sorted(scan_rows, key=lambda r: r["prob"], reverse=True)[:8]
@@ -852,11 +1043,15 @@ def build_telegram_report(
     return "\n".join(lines)
 
 
+# ==============================================================================
+# 8. MAIN ORCHESTRATOR
+# ==============================================================================
 def run_flagship_bot() -> None:
     api_key, secret_key = load_or_ask_keys()
     my_capital_thb = get_float_env("MY_CAPITAL_THB", _DEFAULT_CAPITAL_THB)
     my_max_slots = get_int_env("MY_MAX_SLOTS", _DEFAULT_MY_MAX_SLOTS)
     usd_thb = fetch_usd_thb_rate()
+    vix_level, vix_chg_pct = fetch_vix_metrics()
 
     now_th_dt = datetime.now(timezone(timedelta(hours=7)))
     now_th = now_th_dt.strftime("%d/%m/%Y %H:%M น.")
@@ -864,8 +1059,8 @@ def run_flagship_bot() -> None:
     state = load_state()
 
     print(
-        f"\n=== Auto AI US Stock Bot V3.1 ({now_th}) | "
-        f"ทุนแอปไทย: ฿{my_capital_thb:,.0f} ({my_max_slots} ไม้) | USD/THB: {usd_thb:.2f} ==="
+        f"\n=== Auto AI US Stock Bot V3.2 Anti-Fragile ({now_th}) | "
+        f"ทุน: ฿{my_capital_thb:,.0f} | VIX: {vix_level:.1f} ({vix_chg_pct:+.1f}%) ==="
     )
     try:
         trading = TradingClient(api_key, secret_key, paper=True)
@@ -876,7 +1071,7 @@ def run_flagship_bot() -> None:
         err_msg = f"เชื่อมต่อ Alpaca ไม่สำเร็จ: {exc}"
         print(f"[ผิดพลาด] {err_msg}")
         send_telegram_message(
-            f"🚨 <b>บอท AI V3.1 ขัดข้อง</b> ({html.escape(now_th)})\n{html.escape(err_msg)}"
+            f"🚨 <b>บอท AI V3.2 ขัดข้อง</b> ({html.escape(now_th)})\n{html.escape(err_msg)}"
         )
         return
 
@@ -895,14 +1090,14 @@ def run_flagship_bot() -> None:
     if _BENCHMARK not in market_data:
         err_msg = "ไม่สามารถดึงข้อมูลดัชนีอ้างอิง SPY ได้"
         print(f"[ผิดพลาด] {err_msg}")
-        send_telegram_message(f"🚨 <b>บอท AI V3.1 ขัดข้อง</b>\n{html.escape(err_msg)}")
+        send_telegram_message(f"🚨 <b>บอท AI V3.2 ขัดข้อง</b>\n{html.escape(err_msg)}")
         return
 
     spy_df = market_data[_BENCHMARK]
-    spy_close = float(spy_df["close"].iloc[-1])
-    spy_ema50 = float(spy_df["close"].ewm(span=50, adjust=False).mean().iloc[-1])
-    market_safe = spy_close >= spy_ema50
+    regime_code, size_mult, regime_reason = evaluate_market_regime(spy_df, vix_level, vix_chg_pct)
+    market_allow_buy = regime_code in ("BULL", "CAUTION") and size_mult > 0
 
+    # ด่าน A: จัดการหุ้นเดิม (Time-Stop 10 วัน + Trailing Stop)
     mgmt_actions, closed_now = manage_existing_positions(
         trading=trading,
         positions=positions,
@@ -924,8 +1119,19 @@ def run_flagship_bot() -> None:
     active_pos_syms = {p.symbol for p in positions}
     active_symbols = active_pos_syms | {o.symbol for o in open_orders}
 
-    newly_closed, live_winrate, total_closed, drift_paused = reconcile_closed_trades_and_check_drift(
-        trading=trading, state=state, active_pos_syms=active_pos_syms
+    # ด่าน B: บันทึกไม้ที่ปิดแล้ว + เช็ก AI Drift + เช็ก Loss-Streak Cooldown
+    (
+        newly_closed,
+        live_winrate,
+        total_closed,
+        drift_paused,
+        cooldown_active,
+        cooldown_note,
+    ) = reconcile_closed_trades_and_guards(
+        trading=trading,
+        state=state,
+        active_pos_syms=active_pos_syms,
+        now_th_dt=now_th_dt,
     )
 
     sector_counts: Dict[str, int] = {}
@@ -933,8 +1139,10 @@ def run_flagship_bot() -> None:
         sec = _UNIVERSE.get(sym, "Other")
         sector_counts[sec] = sector_counts.get(sec, 0) + 1
 
+    # ด่าน C: สแกนหุ้น 16 ตัวด้วย Recency-Weighted AI + Gap Guard + Earnings Filter
     scan_rows: List[dict] = []
     buy_candidates: List[dict] = []
+    can_buy_overall = market_allow_buy and not kill_switch and not drift_paused and not cooldown_active
 
     for sym, sector in _UNIVERSE.items():
         if sym not in market_data or len(market_data[sym]) < 240:
@@ -952,18 +1160,24 @@ def run_flagship_bot() -> None:
         )
 
         near_earnings, earn_date_str = (False, "")
-        if ai_passed and sym not in active_symbols:
+        if ai_passed and res["gap_safe"] and res["vol_safe"] and sym not in active_symbols:
             near_earnings, earn_date_str = check_earnings_blackout(sym)
 
         if sym in active_symbols:
             short_status = "ถืออยู่"
+        elif ai_passed and not res["gap_safe"]:
+            short_status = f"Gap({res['overnight_gap_pct']*100:.1f}%)"
+        elif ai_passed and not res["vol_safe"]:
+            short_status = "เหวี่ยงแรง"
         elif near_earnings:
             short_status = f"ใกล้งบ({earn_date_str[5:]})"
-        elif ai_passed and market_safe and not kill_switch and not drift_paused:
+        elif ai_passed and can_buy_overall:
             short_status = "ผ่านเกณฑ์"
             buy_candidates.append({"symbol": sym, "sector": sector, **res})
-        elif ai_passed and not market_safe:
+        elif ai_passed and not market_allow_buy:
             short_status = "ตลาดเสี่ยง"
+        elif ai_passed and cooldown_active:
+            short_status = "คูลดาวน์"
         else:
             short_status = "รอดู"
 
@@ -976,19 +1190,22 @@ def run_flagship_bot() -> None:
             "short_status": short_status,
         })
 
-    thai_picks = build_thai_app_picks(
+    # สร้างโพยซื้อเศษหุ้นในแอปไทย (ปรับขนาดไม้ตามโหมด BULL/CAUTION และตัดตัวไม่คุ้มค่าแลกเงิน)
+    thai_picks, thai_filter_notes = build_thai_app_picks(
         buy_candidates=buy_candidates,
         held_symbols=active_symbols,
         market_data=market_data,
         my_capital_thb=my_capital_thb,
         my_max_slots=my_max_slots,
         usd_thb=usd_thb,
+        size_mult=size_mult if can_buy_overall else 0.0,
     )
 
+    # ด่าน D: ส่งคำสั่งซื้อเข้า Alpaca Paper Trading (ปรับขนาดไม้ตาม size_mult)
     executed_orders: List[str] = []
-    skipped_notes: List[str] = []
+    skipped_notes: List[str] = list(thai_filter_notes)
 
-    if clock.is_open and market_safe and not kill_switch and not drift_paused and buy_candidates:
+    if clock.is_open and can_buy_overall and buy_candidates:
         buy_candidates.sort(key=lambda x: x["live_prob"], reverse=True)
         slots = _MAX_POSITIONS - len(active_symbols)
 
@@ -1008,8 +1225,10 @@ def run_flagship_bot() -> None:
                 continue
 
             stop_dist = _SL_ATR * cand["atr"]
-            qty_risk = int((equity * _RISK_PER_TRADE) // stop_dist) if stop_dist > 0 else 0
-            qty_cap = int(min(equity * _MAX_PER_STOCK, buying_power * 0.95) // cand["price"])
+            adj_risk = _RISK_PER_TRADE * size_mult
+            adj_cap = _MAX_PER_STOCK * size_mult
+            qty_risk = int((equity * adj_risk) // stop_dist) if stop_dist > 0 else 0
+            qty_cap = int(min(equity * adj_cap, buying_power * 0.95) // cand["price"])
             qty = max(0, min(qty_risk, qty_cap))
 
             if qty < 1:
@@ -1038,13 +1257,15 @@ def run_flagship_bot() -> None:
                     "entry_atr": cand["atr"],
                 }
 
+                size_tag = " [50% Caution]" if size_mult < 1.0 else ""
                 executed_orders.append(
-                    f"ซื้อ {sym} [{sec}] {qty} หุ้น (~${cand['price']:,.2f}) | "
+                    f"ซื้อ {sym} [{sec}]{size_tag} {qty} หุ้น (~${cand['price']:,.2f}) | "
                     f"TP ${cand['take_profit']:,.2f} | SL ${cand['stop_loss']:,.2f}"
                 )
             except Exception as exc:
                 skipped_notes.append(f"{sym}: ส่งคำสั่งไม่สำเร็จ ({exc})")
 
+    # ด่าน E: บันทึก State และประวัติมูลค่าพอร์ตรายวันลง CSV
     save_state(state)
     append_csv_rows(
         _PORTFOLIO_CSV,
@@ -1055,30 +1276,33 @@ def run_flagship_bot() -> None:
             "daily_pnl_pct": round(daily_pnl_pct * 100.0, 2),
             "buying_power": round(buying_power, 2),
             "open_positions": len(positions),
-            "market_regime": "BULL" if market_safe else "RISK_OFF",
+            "market_regime": regime_code,
             "live_winrate_pct": round(live_winrate * 100.0, 1) if live_winrate is not None else "",
         }],
         ["date", "equity", "daily_pnl", "daily_pnl_pct", "buying_power", "open_positions", "market_regime", "live_winrate_pct"],
     )
 
-    print(f"พอร์ต Paper: ${equity:,.2f} | โพยแอปไทยวันนี้: {[p['symbol'] for p in thai_picks] or 'ไม่มี'}")
-    for p in thai_picks:
-        print(
-            f"  [THAI PICK] {p['symbol']} | ซื้อ ฿{p['thb_amount']:,.0f} (~${p['usd_amount']:,.2f}) | "
-            f"เข้า ~${p['entry_px']:,.2f} | TP ${p['tp_px']:,.2f} | SL ${p['sl_px']:,.2f}"
-        )
+    print(
+        f"ภาวะตลาด: {regime_code} (ขนาดไม้ {int(size_mult*100)}%) | "
+        f"พอร์ต Paper: ${equity:,.2f} | โพยแอปไทย: {[p['symbol'] for p in thai_picks] or 'ไม่มี'}"
+    )
 
     tg_msg = build_telegram_report(
         now_th=now_th,
         equity=equity,
         daily_pnl=daily_pnl,
         daily_pnl_pct=daily_pnl_pct,
-        buying_power=buying_power,
         positions=positions,
         market_open=bool(clock.is_open),
-        market_safe=market_safe,
+        regime_code=regime_code,
+        size_mult=size_mult,
+        regime_reason=regime_reason,
+        vix_level=vix_level,
+        vix_chg_pct=vix_chg_pct,
         kill_switch=kill_switch,
         drift_paused=drift_paused,
+        cooldown_active=cooldown_active,
+        cooldown_note=cooldown_note,
         live_winrate=live_winrate,
         total_closed=total_closed,
         mgmt_actions=mgmt_actions,
