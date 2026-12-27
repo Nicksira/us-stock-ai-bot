@@ -1,0 +1,27 @@
+{
+  "updated_at": "27/12/2026 11:43 น.",
+  "updated_date": "2026-12-27",
+  "champion_name": "Tight_Swing_2.4R",
+  "sl_atr": 1.3,
+  "tp_atr": 2.4,
+  "min_ai_prob": 0.6,
+  "recency_decay": 2.0,
+  "model_params": {
+    "max_iter": 110,
+    "max_depth": 3,
+    "learning_rate": 0.04,
+    "min_samples_leaf": 20,
+    "l2_regularization": 1.5
+  },
+  "oos_metrics": {
+    "signals": 1036,
+    "precision": 0.3031,
+    "expectancy_r": -0.1874
+  },
+  "symbol_adjustments": {},
+  "self_grade": {
+    "graded_predictions": 0,
+    "prediction_winrate_pct": null,
+    "live_trades_analyzed": 0
+  }
+}
