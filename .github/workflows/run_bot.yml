@@ -1,9 +1,9 @@
-name: Auto AI US Stock Bot V3.1 (Thai Fractional)
+name: Auto AI US Stock Bot V4.0
 
 on:
   schedule:
-    # 14:50 UTC = 21:50 น. เวลาไทย (วันจันทร์-ศุกร์)
-    - cron: "50 14 * * 1-5"
+    # 14:47 UTC = 21:47 น. เวลาไทย (วันจันทร์-ศุกร์ เลี่ยงคิวแน่นนาที :50)
+    - cron: "47 14 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -27,7 +27,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run Auto AI Bot V3.1
+      - name: Run Auto AI Bot V4.0
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
@@ -43,5 +43,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/
-          git diff --staged --quiet || git commit -m "chore: update daily portfolio ledger & state [skip ci]"
-          git push
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update daily portfolio ledger & state [skip ci]"
+            git pull --rebase origin main
+            git push
+          fi
