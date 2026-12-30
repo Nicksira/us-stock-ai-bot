@@ -6,6 +6,8 @@
   "user_max_slots": 2,
   "last_env_max_slots": 2,
   "last_tg_update_id": 515174136,
-  "active_safe_havens": [],
-  "recommended_safe_haven": ""
+  "active_safe_havens": [
+    "SGOV"
+  ],
+  "recommended_safe_haven": "SGOV"
 }
